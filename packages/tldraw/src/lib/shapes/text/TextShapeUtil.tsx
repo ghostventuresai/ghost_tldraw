@@ -6,6 +6,7 @@ import {
 	ShapeUtil,
 	SvgExportContext,
 	TLGeometryOpts,
+	TLMeasureTextOpts,
 	TLResizeInfo,
 	TLShapeId,
 	TLTextShape,
@@ -31,13 +32,38 @@ import { getThemeFontFaces } from '../shared/defaultFonts'
 import { ShapeOptionsWithDisplayValues, getDisplayValues } from '../shared/getDisplayValues'
 import { RichTextLabel, RichTextSVG } from '../shared/RichTextLabel'
 
-const sizeCache = createComputedCache(
-	'text size',
-	(editor: Editor, shape: TLTextShape) => {
+const ZERO_OVERFLOW = { left: 0, right: 0, top: 0, bottom: 0 }
+
+interface TextShapeBounds {
+	width: number
+	height: number
+	/** How far glyph ink spills past each side of the advance box, in unscaled px. */
+	overflow: { left: number; right: number; top: number; bottom: number }
+}
+
+// Measures a text shape's advance box and its glyph ink overflow in a single layout pass.
+// The browser handles wrapping, bidi, alignment, and bold/italic runs; we read the advance
+// from getBoundingClientRect and the ink delta back from the same rendered measurement
+// element, then derive how far ink spills past each side of the box (cursive/RTL/italic side
+// bearings and tall diacritics, see #8803).
+const textBoundsCache = createComputedCache(
+	'text bounds',
+	(editor: Editor, shape: TLTextShape): TextShapeBounds => {
 		editor.fonts.trackFontsForShape(shape)
 		const util = editor.getShapeUtil(shape) as TextShapeUtil
 		const dv = getDisplayValues(util, shape)
-		return getTextSize(editor, shape.props, dv)
+		const { html, opts, maybeFixedWidth, minWidth } = getTextMeasureSpec(editor, shape.props, dv)
+		const { advance, ink } = editor.textMeasure.measureHtmlBounds(html, opts)
+		const { width, height } = resolveTextSize(advance, maybeFixedWidth, minWidth, dv.fontSize)
+		const overflow = ink
+			? {
+					left: Math.max(0, -ink.x),
+					top: Math.max(0, -ink.y),
+					right: Math.max(0, ink.x + ink.w - width),
+					bottom: Math.max(0, ink.y + ink.h - height),
+				}
+			: ZERO_OVERFLOW
+		return { width, height, overflow }
 	},
 	{ areRecordsEqual: (a, b) => a.props === b.props }
 )
@@ -103,25 +129,29 @@ export class TextShapeUtil extends ShapeUtil<TLTextShape> {
 	}
 
 	getMinDimensions(shape: TLTextShape) {
-		return sizeCache.get(this.editor, shape.id)!
+		const { width, height } = textBoundsCache.get(this.editor, shape.id)!
+		return { width, height }
 	}
 
 	getGeometry(shape: TLTextShape, opts: TLGeometryOpts) {
 		const { scale } = shape.props
-		const { width, height } = this.getMinDimensions(shape)!
+		const { width, height, overflow } = textBoundsCache.get(this.editor, shape.id)!
 		const context = opts?.context ?? 'none'
+		const isArrowLabel = context === '@tldraw/arrow-without-arrowhead'
+		const arrowPadding = isArrowLabel ? this.options.extraArrowHorizontalPadding : 0
+
+		// Pad the geometry by however far glyph ink spills past the advance box so the
+		// indicator, selection bounds, and export viewport all enclose the rendered text
+		// (cursive/RTL/italic side bearings, see #8803). The text content still renders at
+		// the unpadded width, so its position is unchanged. Skipped for arrow labels, whose
+		// layout is driven by the advance box.
+		const ink = isArrowLabel ? ZERO_OVERFLOW : overflow
+
 		return new Rectangle2d({
-			x:
-				(context === '@tldraw/arrow-without-arrowhead'
-					? -this.options.extraArrowHorizontalPadding
-					: 0) * scale,
-			width:
-				(width +
-					(context === '@tldraw/arrow-without-arrowhead'
-						? this.options.extraArrowHorizontalPadding * 2
-						: 0)) *
-				scale,
-			height: height * scale,
+			x: (-arrowPadding - ink.left) * scale,
+			y: -ink.top * scale,
+			width: (width + arrowPadding * 2 + ink.left + ink.right) * scale,
+			height: (height + ink.top + ink.bottom) * scale,
 			isFilled: true,
 			isLabel: true,
 		})
@@ -191,14 +221,14 @@ export class TextShapeUtil extends ShapeUtil<TLTextShape> {
 		if (shape.props.autoSize && this.editor.getEditingShapeId() === shape.id) return undefined
 		const bounds = this.editor.getShapeGeometry(shape).bounds
 		const path = new Path2D()
-		path.rect(0, 0, bounds.width, bounds.height)
+		path.rect(bounds.x, bounds.y, bounds.width, bounds.height)
 		return path
 	}
 
 	override toSvg(shape: TLTextShape, ctx: SvgExportContext) {
-		const bounds = this.editor.getShapeGeometry(shape).bounds
-		const width = bounds.width / (shape.props.scale ?? 1)
-		const height = bounds.height / (shape.props.scale ?? 1)
+		// Render the text in its unpadded content box (not the ink-padded geometry); the
+		// geometry padding only widens the export viewport so glyphs aren't clipped.
+		const { width, height } = this.getMinDimensions(shape)
 
 		const dv = getDisplayValues(this, shape, ctx.colorMode)
 
@@ -344,31 +374,47 @@ export class TextShapeUtil extends ShapeUtil<TLTextShape> {
 	// }
 }
 
-function getTextSize(editor: Editor, props: TLTextShape['props'], dv: TextShapeUtilDisplayValues) {
-	const { richText, w } = props
-
+// Build the html and measure options shared by the advance-size and ink-overflow measures,
+// so they stay in lockstep (same font, wrapping width, and line breaks).
+function getTextMeasureSpec(
+	editor: Editor,
+	props: TLTextShape['props'],
+	dv: TextShapeUtilDisplayValues
+) {
 	const minWidth = 16
-
-	const maybeFixedWidth = props.autoSize ? null : Math.max(minWidth, Math.floor(w))
-
-	const html = renderHtmlFromRichTextForMeasurement(editor, richText)
-	const result = editor.textMeasure.measureHtml(html, {
-		lineHeight: dv.lineHeight,
-		fontWeight: dv.fontWeight,
+	const maybeFixedWidth = props.autoSize ? null : Math.max(minWidth, Math.floor(props.w))
+	const html = renderHtmlFromRichTextForMeasurement(editor, props.richText)
+	const opts: TLMeasureTextOpts = {
 		fontStyle: dv.fontStyle,
-		padding: '0px',
+		fontWeight: dv.fontWeight,
 		fontFamily: dv.fontFamily,
 		fontSize: dv.fontSize,
+		lineHeight: dv.lineHeight,
 		maxWidth: maybeFixedWidth,
-	})
-
-	// If we're autosizing the measureText will essentially `Math.floor`
-	// the numbers so `19` rather than `19.3`, this means we must +1 to
-	// whatever we get to avoid wrapping.
-	return {
-		width: maybeFixedWidth ?? Math.max(minWidth, result.w + 1),
-		height: Math.max(dv.fontSize, result.h),
+		padding: '0px',
 	}
+	return { html, opts, maybeFixedWidth, minWidth }
+}
+
+// Turn a raw advance measurement into the shape's width/height. When autosizing, measureText
+// floors fractional widths (`19` not `19.3`), so we +1 to avoid spurious wrapping.
+function resolveTextSize(
+	advance: { w: number; h: number },
+	maybeFixedWidth: number | null,
+	minWidth: number,
+	fontSize: number
+) {
+	return {
+		width: maybeFixedWidth ?? Math.max(minWidth, advance.w + 1),
+		height: Math.max(fontSize, advance.h),
+	}
+}
+
+// Advance-only size (no ink pass) — used by onBeforeUpdate to reposition autosized text.
+function getTextSize(editor: Editor, props: TLTextShape['props'], dv: TextShapeUtilDisplayValues) {
+	const { html, opts, maybeFixedWidth, minWidth } = getTextMeasureSpec(editor, props, dv)
+	const result = editor.textMeasure.measureHtml(html, opts)
+	return resolveTextSize(result, maybeFixedWidth, minWidth, dv.fontSize)
 }
 
 function useTextShapeKeydownHandler(id: TLShapeId) {
