@@ -69,7 +69,6 @@ export function getBoundShapeInfoForTerminal(
 		geometry,
 	}
 }
-
 export function getArrowTerminalInArrowSpace(
 	editor: Editor,
 	arrowPageTransform: Mat,
@@ -162,6 +161,27 @@ export function getArrowTerminalsInArrowSpace(
 		: Vec.From(shape.props.end)
 
 	return { start, end }
+}
+
+/**
+ * Get both arrow terminals (`start` and `end`) as page-space points. Bound terminals are
+ * resolved against their target shapes; unbound terminals use the arrow's own start/end
+ * props transformed into page space.
+ *
+ * @param editor - The editor instance.
+ * @param shape - The arrow shape.
+ * @returns The `start` and `end` terminals as page-space points.
+ * @internal
+ */
+export function getArrowTerminalsInPageSpace(editor: Editor, shape: TLArrowShape) {
+	const arrowPageTransform = editor.getShapePageTransform(shape)!
+	const bindings = getArrowBindings(editor, shape)
+	const { start, end } = getArrowTerminalsInArrowSpace(editor, shape, bindings)
+
+	return {
+		start: Mat.applyToPoint(arrowPageTransform, start),
+		end: Mat.applyToPoint(arrowPageTransform, end),
+	}
 }
 
 /**

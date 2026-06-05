@@ -3,6 +3,7 @@ import {
 	StateNode,
 	TLArrowShape,
 	TLHandle,
+	TLKeyboardEventInfo,
 	TLLineShape,
 	TLPointerEventInfo,
 	TLShapeId,
@@ -16,6 +17,7 @@ import {
 } from '@tldraw/editor'
 import { ArrowShapeUtil } from '../../../shapes/arrow/ArrowShapeUtil'
 import { clearArrowTargetState } from '../../../shapes/arrow/arrowTargetState'
+import { dropBoundTextShapeAtArrowTerminal } from '../../../shapes/arrow/dropShapeOnArrowDrag'
 import { getArrowBindings } from '../../../shapes/arrow/shared'
 
 export type DraggingHandleInfo = TLPointerEventInfo & {
@@ -184,11 +186,28 @@ export class DraggingHandle extends StateNode {
 		this.update()
 	}
 
-	override onKeyDown() {
+	override onKeyDown(info: TLKeyboardEventInfo) {
 		this.update()
 	}
 
-	override onKeyUp() {
+	/**
+	 * Pressing `T` while dragging an arrow's `end` terminal drops a bound text shape at that
+	 * terminal and starts editing it, instead of completing the drag. Any other key just
+	 * refreshes the drag.
+	 */
+	override onKeyUp(info: TLKeyboardEventInfo) {
+		if (
+			info.key.toLowerCase() === 't' &&
+			this.editor.isShapeOfType(this.info.shape, 'arrow') &&
+			this.info.handle.id === 'end'
+		) {
+			const arrow = this.editor.getShape<TLArrowShape>(this.shapeId)
+			if (!arrow) return
+
+			dropBoundTextShapeAtArrowTerminal(this.editor, arrow, this.info.handle.id)
+			return
+		}
+
 		this.update()
 	}
 
