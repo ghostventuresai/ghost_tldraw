@@ -494,6 +494,32 @@ describe('When double clicking a shape', () => {
 			.doubleClick(50, 50, { target: 'shape', shape: editor.getCurrentPageShapes()[0] })
 			.expectToBeIn('select.editing_shape')
 	})
+
+	it('does not edit a shape while double clicking into a group', () => {
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId])
+
+		const groupId = editor.getOnlySelectedShapeId()!
+		editor.selectNone()
+
+		editor
+			.click(150, 150, { target: 'shape', shape: editor.getShape(childAId)! })
+			.click(150, 150, { target: 'shape', shape: editor.getShape(childAId)! })
+
+		expect(editor.getEditingShapeId()).toBe(null)
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(groupId)
+		editor.expectToBeIn('select.idle')
+	})
 })
 
 describe('When pressing enter on a selected shape', () => {
@@ -578,6 +604,320 @@ describe('When double clicking the selection edge', () => {
 		editor.doubleClick(100, 100, { target: 'selection', handle: 'left' })
 
 		expect(editor.getEditingShapeId()).toBe(id)
+	})
+
+	it('selects a grouped shape without editing when double clicking its edge from outside the group', () => {
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId])
+
+		const groupId = editor.getOnlySelectedShapeId()!
+
+		editor.pointerMove(100, 150).click(100, 150).pointerMove(100, 150).click(100, 150)
+
+		expect(editor.getEditingShapeId()).toBe(null)
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(groupId)
+		editor.expectToBeIn('select.idle')
+	})
+
+	it('drills into a group and enters editing on the trailing third click (2 + 1)', () => {
+		// 3 rapid clicks decompose as "double_click (drill) + click (edit)":
+		// click 1 selects the group, click 2 drills to the child, click 3
+		// lands on the now-selected child's text label and starts editing.
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId])
+
+		const groupId = editor.getOnlySelectedShapeId()!
+		editor.selectNone()
+
+		const childA = editor.getShape(childAId)!
+		editor
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(groupId)
+		expect(editor.getEditingShapeId()).toBe(childAId)
+		editor.expectToBeIn('select.editing_shape')
+	})
+
+	it('drills through nested groups and enters editing on the fourth click', () => {
+		// Each rapid click drills one level via PointingShape.onPointerUp:
+		// click 1 selects the outer group, click 2 drills to the inner group,
+		// click 3 drills to childA. Click 4 lands on the already-selected
+		// childA's text label and fires the PointingShape text-label-edit
+		// branch — drill, drill, drill, edit.
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		const childCId = createShapeId()
+		const innerGroupId = createShapeId()
+		const outerGroupId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+				{ id: childCId, type: 'geo', x: 500, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId], { groupId: innerGroupId })
+			.groupShapes([innerGroupId, childCId], { groupId: outerGroupId })
+			.selectNone()
+
+		const childA = editor.getShape(childAId)!
+		editor
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(innerGroupId)
+		expect(editor.getEditingShapeId()).toBe(childAId)
+		editor.expectToBeIn('select.editing_shape')
+	})
+
+	it('enters editing for a selected shape inside the focused group when double clicking its edge', () => {
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId])
+
+		const groupId = editor.getOnlySelectedShapeId()!
+		expect(editor.isShapeOfType(editor.getShape(groupId)!, 'group')).toBe(true)
+
+		// Drill into the group: first click selects the group, second click
+		// focuses the group and selects child A.
+		const childA = editor.getShape(childAId)!
+		editor
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(groupId)
+
+		// Simulate the user pausing between drilling and starting the
+		// double-click — the ClickManager (and our snapshot of the focused
+		// group) reset at that boundary in production.
+		editor.cancelDoubleClick()
+
+		// Double-click on the right edge of child A — must enter editing even
+		// though the parent is a group, because the group is the focused one.
+		editor.doubleClick(200, 150, { target: 'selection', handle: 'right' })
+
+		expect(editor.getEditingShapeId()).toBe(childAId)
+		editor.expectToBeIn('select.editing_shape')
+	})
+
+	it('does not edit when double-clicking into a group from page level, even with a page-level sibling already selected', () => {
+		// page
+		// ├── innerGroup
+		// │   ├── child
+		// │   └── childB
+		// └── sibling
+		//
+		// The user is at page level. Selecting the page-level sibling does
+		// not focus any group, so focusedGroupId stays at pageId. A
+		// subsequent double-click on childB must drill into the group and
+		// select the child, never enter editing — the drill context is empty
+		// because no group has been entered yet.
+		const childId = createShapeId()
+		const childBId = createShapeId()
+		const siblingId = createShapeId()
+		const innerGroupId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childId, type: 'geo', x: 0, y: 0, props: { w: 50, h: 50 } },
+				{ id: childBId, type: 'geo', x: 60, y: 0, props: { w: 50, h: 50 } },
+				{ id: siblingId, type: 'geo', x: 200, y: 0, props: { w: 50, h: 50 } },
+			])
+			.groupShapes([childId, childBId], { groupId: innerGroupId })
+			.selectNone()
+
+		// Select the page-level sibling with a single click. This shouldn't
+		// focus any group.
+		const sibling = editor.getShape(siblingId)!
+		editor.click(225, 25, { target: 'shape', shape: sibling })
+		expect(editor.getOnlySelectedShapeId()).toBe(siblingId)
+		expect(editor.getFocusedGroupId()).toBe(editor.getCurrentPageId())
+
+		editor.cancelDoubleClick()
+
+		// Double-click childB. This should drill into innerGroup and select
+		// childB — and stop there. Editing must not start.
+		const childB = editor.getShape(childBId)!
+		editor
+			.click(85, 25, { target: 'shape', shape: childB })
+			.click(85, 25, { target: 'shape', shape: childB })
+
+		expect(editor.getOnlySelectedShapeId()).toBe(childBId)
+		expect(editor.getFocusedGroupId()).toBe(innerGroupId)
+		expect(editor.getEditingShapeId()).toBe(null)
+		editor.expectToBeIn('select.idle')
+	})
+
+	it('drills one level on double-click of a deeper-nested shape without entering editing', () => {
+		// Outer group contains an inner group (with two children) and a
+		// sibling shape S. The user drills into the outer group by selecting
+		// S. They then double-click a grandchild (a child of the inner
+		// group, which is itself inside the outer group). The inner group is
+		// *deeper* than the user's current drill level, so the double-click
+		// drills one level (into the inner group, selecting the grandchild)
+		// and stops there — editing requires another click.
+		const grandChildId = createShapeId()
+		const grandChildBId = createShapeId()
+		const siblingId = createShapeId()
+		const innerGroupId = createShapeId()
+		const outerGroupId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: grandChildId, type: 'geo', x: 0, y: 0, props: { w: 50, h: 50 } },
+				{ id: grandChildBId, type: 'geo', x: 60, y: 0, props: { w: 50, h: 50 } },
+				{ id: siblingId, type: 'geo', x: 200, y: 0, props: { w: 50, h: 50 } },
+			])
+			.groupShapes([grandChildId, grandChildBId], { groupId: innerGroupId })
+			.groupShapes([innerGroupId, siblingId], { groupId: outerGroupId })
+			.selectNone()
+
+		// Drill into the outer group by clicking the sibling shape twice:
+		// click 1 selects the outer group, click 2 drills and selects S.
+		const sibling = editor.getShape(siblingId)!
+		editor
+			.click(225, 25, { target: 'shape', shape: sibling })
+			.click(225, 25, { target: 'shape', shape: sibling })
+		expect(editor.getOnlySelectedShapeId()).toBe(siblingId)
+		expect(editor.getFocusedGroupId()).toBe(outerGroupId)
+
+		editor.cancelDoubleClick()
+
+		// Double-click (2 quick clicks) on the grandchild. Click 1 selects
+		// the inner group (drilling from the outer group's level), click 2
+		// drills into the inner group and selects the grandchild. The
+		// synthetic double_click that fires must NOT enter editing — the
+		// inner group is deeper than the outer group the user has actually
+		// entered, so editing requires a further click.
+		const grandChild = editor.getShape(grandChildId)!
+		editor
+			.click(25, 25, { target: 'shape', shape: grandChild })
+			.click(25, 25, { target: 'shape', shape: grandChild })
+
+		expect(editor.getOnlySelectedShapeId()).toBe(grandChildId)
+		expect(editor.getFocusedGroupId()).toBe(innerGroupId)
+		expect(editor.getEditingShapeId()).toBe(null)
+		editor.expectToBeIn('select.idle')
+	})
+
+	it('enters editing for a sibling shape inside an outer group when drilled into a nested group', () => {
+		// Outer group contains an inner group and a sibling shape S. The user
+		// drills into the inner group; S is still directly selectable because
+		// the outer group is on the drill stack. Double-clicking S should
+		// therefore enter editing, even though S's parent (the outer group) is
+		// not the currently focused group.
+		const innerChildId = createShapeId()
+		const innerChildBId = createShapeId()
+		const siblingId = createShapeId()
+		const innerGroupId = createShapeId()
+		const outerGroupId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: innerChildId, type: 'geo', x: 0, y: 0, props: { w: 50, h: 50 } },
+				{ id: innerChildBId, type: 'geo', x: 60, y: 0, props: { w: 50, h: 50 } },
+				{ id: siblingId, type: 'geo', x: 200, y: 0, props: { w: 50, h: 50 } },
+			])
+			.groupShapes([innerChildId, innerChildBId], { groupId: innerGroupId })
+			.groupShapes([innerGroupId, siblingId], { groupId: outerGroupId })
+			.selectNone()
+
+		// Drill all the way into the inner group: 1) select outer, 2) drill to
+		// inner, 3) drill to inner's child. After this the focused group is
+		// the inner group.
+		const innerChild = editor.getShape(innerChildId)!
+		editor
+			.click(25, 25, { target: 'shape', shape: innerChild })
+			.click(25, 25, { target: 'shape', shape: innerChild })
+			.click(25, 25, { target: 'shape', shape: innerChild })
+		expect(editor.getOnlySelectedShapeId()).toBe(innerChildId)
+		expect(editor.getFocusedGroupId()).toBe(innerGroupId)
+
+		// Reset the click manager state so the next double-click starts a
+		// fresh sequence.
+		editor.cancelDoubleClick()
+
+		// Double-click the sibling shape. Its parent is the outer group,
+		// which is an ancestor of the focused inner group, so editing must
+		// start.
+		const sibling = editor.getShape(siblingId)!
+		editor.doubleClick(225, 25, { target: 'shape', shape: sibling })
+
+		expect(editor.getEditingShapeId()).toBe(siblingId)
+		editor.expectToBeIn('select.editing_shape')
+	})
+
+	it('enters editing for a shape inside the focused group when double clicking the shape', () => {
+		const childAId = createShapeId()
+		const childBId = createShapeId()
+		editor
+			.selectAll()
+			.deleteShapes(editor.getSelectedShapeIds())
+			.selectNone()
+			.createShapes([
+				{ id: childAId, type: 'geo', x: 100, y: 100, props: { w: 100, h: 100 } },
+				{ id: childBId, type: 'geo', x: 300, y: 100, props: { w: 100, h: 100 } },
+			])
+			.groupShapes([childAId, childBId])
+
+		const groupId = editor.getOnlySelectedShapeId()!
+
+		// Drill into the group, then (after the click sequence has settled)
+		// double-click the child directly.
+		const childA = editor.getShape(childAId)!
+		editor
+			.click(150, 150, { target: 'shape', shape: childA })
+			.click(150, 150, { target: 'shape', shape: childA })
+		expect(editor.getOnlySelectedShapeId()).toBe(childAId)
+		expect(editor.getFocusedGroupId()).toBe(groupId)
+
+		editor.cancelDoubleClick()
+
+		editor.doubleClick(150, 150, { target: 'shape', shape: childA })
+
+		expect(editor.getEditingShapeId()).toBe(childAId)
+		editor.expectToBeIn('select.editing_shape')
 	})
 
 	it('Resets the cursor to default when entering editing mode from a resize handle', () => {
