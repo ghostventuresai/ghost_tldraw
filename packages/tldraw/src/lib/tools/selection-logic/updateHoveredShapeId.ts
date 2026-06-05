@@ -1,4 +1,5 @@
 import { Editor, TLShape, TLShapeId, throttle } from '@tldraw/editor'
+import { isPointInPointableSelectionBounds } from './isPointInRotatedSelectionBounds'
 
 /*
 Perf optimization: Skip hover updates while panning.
@@ -22,7 +23,13 @@ the camera stops.
 const hoverLockedEditors = new WeakMap<Editor, boolean>()
 
 function getShapeToHover(editor: Editor): TLShapeId | null {
-	const hitShape = editor.getShapeAtPoint(editor.inputs.getCurrentPagePoint(), {
+	const currentPagePoint = editor.inputs.getCurrentPagePoint()
+
+	if (isPointInPointableSelectionBounds(editor, currentPagePoint)) {
+		return null
+	}
+
+	const hitShape = editor.getShapeAtPoint(currentPagePoint, {
 		hitInside: false,
 		hitLabels: false,
 		hitLocked: editor.options.selectLockedShapes,
