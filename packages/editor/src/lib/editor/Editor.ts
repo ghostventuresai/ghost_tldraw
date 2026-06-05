@@ -5674,6 +5674,24 @@ export class Editor extends EventEmitter<TLEventMap> {
 	}
 
 	/**
+	 * Check whether any of a shape's ancestors are unlocked. A locked shape with an unlocked
+	 * ancestor (e.g. a locked child of a group) can still be transformed as a downstream effect
+	 * of transforming that ancestor.
+	 *
+	 * @param shape - The shape (or shape id) to check.
+	 *
+	 * @internal
+	 */
+	private hasUnlockedAncestor(shape?: TLShape | TLShapeId): boolean {
+		// Unlike isShapeOrAncestorLocked, this starts from the parent so it only considers
+		// ancestors, not the shape itself.
+		const parent = this.getShapeParent(shape)
+		if (parent === undefined) return false
+		if (!parent.isLocked) return true
+		return this.hasUnlockedAncestor(parent)
+	}
+
+	/**
 	 * Get shapes that are outside of the viewport.
 	 *
 	 * @public
@@ -8086,6 +8104,21 @@ export class Editor extends EventEmitter<TLEventMap> {
 	resizeShape(shape: TLShapeId | TLShape, scale: VecLike, opts: TLResizeShapeOptions = {}): this {
 		const id = typeof shape === 'string' ? shape : shape.id
 		if (this.getIsReadonly()) return this
+
+		// A shape that is locked down — either itself or via a locked ancestor — but still lives
+		// inside an unlocked ancestor (e.g. a locked child of a group, or any descendant of a locked
+		// subgroup nested in an unlocked group) should still resize when that outer ancestor is
+		// resized. The resize is a downstream effect of transforming the unlocked ancestor, not a
+		// direct edit. Re-run with shape-lock checks disabled so the update isn't dropped by
+		// updateShapes. A shape whose lock has no unlocked ancestor (e.g. a top-level locked shape,
+		// or any descendant of a top-level locked group) stays blocked.
+		if (!this._shouldIgnoreShapeLock) {
+			const target = this.getShape(id)
+			if (target && this.isShapeOrAncestorLocked(target) && this.hasUnlockedAncestor(target)) {
+				this.run(() => this.resizeShape(shape, scale, opts), { ignoreShapeLock: true })
+				return this
+			}
+		}
 
 		if (!Number.isFinite(scale.x)) scale = new Vec(1, scale.y)
 		if (!Number.isFinite(scale.y)) scale = new Vec(scale.x, 1)
