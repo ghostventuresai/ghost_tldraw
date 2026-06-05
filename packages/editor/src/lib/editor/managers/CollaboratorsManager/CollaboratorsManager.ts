@@ -1,5 +1,5 @@
 import { EMPTY_ARRAY, atom, computed } from '@tldraw/state'
-import type { TLInstancePresence } from '@tldraw/tlschema'
+import { createUserId, type TLInstancePresence } from '@tldraw/tlschema'
 import { maxBy } from '@tldraw/utils'
 import type { Editor } from '../../Editor'
 
@@ -37,7 +37,7 @@ export class CollaboratorsManager {
 	@computed
 	private _getCollaboratorsQuery() {
 		return this.editor.store.query.records('instance_presence', () => ({
-			userId: { neq: this.editor.user.getId() },
+			userId: { neq: createUserId(this.editor.user.getId()) },
 		}))
 	}
 
@@ -88,7 +88,8 @@ export class CollaboratorsManager {
 		if (!collaborators.length) return EMPTY_ARRAY
 
 		const { followingUserId, highlightedUserIds } = this.editor.getInstanceState()
-		const currentUserId = this.editor.user.getId()
+		// Prefix manually; the `=== currentUserId` comparison below isn't type-checked the way the store query is.
+		const currentUserId = createUserId(this.editor.user.getId())
 
 		return collaborators.filter((presence) => {
 			const { lastActivityTimestamp, userId, chatMessage } = presence
